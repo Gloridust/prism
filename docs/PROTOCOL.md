@@ -39,7 +39,7 @@ Prism 的三个独有设计点：
 | **REALITY** | 不需要自有域名与证书；探测者看到真实站点；标记绑定握手、不可重放 | steal 模式：标记覆盖整个 ClientHello、带加密时间戳、单次有效；仅 TLS 1.3；启动时探测目标站并对齐 ALPN 与证书链长度（§7.7） | ServerHello 由 Go `crypto/tls` 生成，套件选择等细节无法逐字节复刻目标站，目标站需按提示挑选；客户端不校验外层证书，服务端身份由内层握手保证 |
 | **VLESS XTLS-Vision** | 对隧道内 TLS 握手包做填充，消除 TLS-in-TLS 长度特征 | 流首填充默认开启：每条流前 8 个数据帧与 SYN 随机化长度（§7.12） | 不做 Vision 的「握手后直通（splice）」，全程双层加密，CPU 开销略高 |
 | **Shadowsocks 2022** | 首包全随机、时间戳 + 重放保护 | ClientInit 80 字节全随机，新鲜度窗口 + 重放集合；Noise 模式同样处理 | — |
-| **Hysteria2 / TUIC** | QUIC 弱网拥塞控制、HTTP/3 伪装、认证失败即表现为普通 H3 站点 | `transport: "quic"`：服务端是真实的 HTTP/3 站点，隧道跑在一个 POST 请求里，握手不通过的任何请求都由回落站点应答（§7.14） | UDP 仍走 over-stream，没有用 QUIC 原生数据报；客户端 QUIC 指纹是 quic-go 的，不是 Chrome 的 |
+| **Hysteria2 / TUIC** | QUIC 弱网拥塞控制、HTTP/3 伪装、认证失败即表现为普通 H3 站点 | `transport: "quic"`：服务端是真实的 HTTP/3 站点，隧道跑在一个 POST 请求里，握手不通过的任何请求都由回落站点应答（§7.14） | 可选 Brutal 固定速率拥塞控制（`quic_congestion: "brutal"`，§7.14）。UDP 仍走 over-stream，没有用 QUIC 原生数据报；客户端 QUIC 指纹是 quic-go 的，不是 Chrome 的 |
 | **naiveproxy** | 复用 Chrome 网络栈，指纹完全一致 | uTLS 模拟 Chrome ClientHello | 仅 ClientHello 层面对齐，需随 Chrome 版本升级 uTLS |
 | **WireGuard** | 极简、经审计的 Noise 握手 | `handshake: "noise"` 使用 flynn/noise 状态机（§6.6） | Prism 用的是 IKpsk1 而非 WireGuard 的 IKpsk2，见 §6.6 的取舍说明 |
 | **企业 VPN 网关** | 多出口容灾、按人吊销、配额、监控 | `backups` 自动故障切换与回切；管理 API 持久化增删/轮换凭据并踢线；按日配额；Prometheus `/metrics` | 计量每 30 秒落盘一次，异常掉电最多丢 30 秒的计数 |
@@ -389,6 +389,8 @@ WebRTC 会用 STUN（UDP）探测本机的公网地址（server-reflexive candid
 - 路径不匹配、握手失败、普通浏览器访问 → 把已读的请求体放回，交给回落站点处理。
 
 所以即使探测者知道隧道路径，不持有凭据时得到的也是回落站点对这个 POST 的正常应答，与访问其它路径没有区别。
+
+**拥塞控制**：默认用 quic-go 的 Cubic。两端配置 `quic_congestion: "brutal"` 时改用固定速率的 Brutal（思路来自 Hysteria）：按目标速率配速发送，拥塞窗口 = 速率 × 平滑 RTT × 2 ÷ 确认率；确认率按最近 5 秒的确认/丢失包数计算，样本少于 50 个时取 1，最低取 0.8，即最多按目标速率的 1.25 倍发送；ECN 标记不算丢包。客户端在自己的 QUIC 连接上直接装 Brutal（上行）；下行速率由客户端在 POST 请求头 `Downlink: <Mbit/s>` 里请求（借用 Chrome 网络信息客户端提示的头名，HTTP/3 加密，只有服务端可见）。服务端**在内层握手成功之后**才读取它，取 `min(请求值, quic_brutal_max_mbps)` 装到这条连接上；握手失败的请求照常交给回落站点，探测者无法借此让服务端改变发送行为。
 
 ### 7.15 Kill-switch（TUN 模式）
 

@@ -186,6 +186,7 @@ type deployOpts struct {
 	cipher    string
 	steal     string // steal dest ("" = off)
 	shaping   string
+	brutal    bool // quic_congestion "brutal" on both ends
 }
 
 func deploy(t *testing.T, o deployOpts) *deployment {
@@ -220,6 +221,10 @@ func deploy(t *testing.T, o deployOpts) *deployment {
 	if o.transport == "quic" {
 		srv["quic_listen"] = d.serverAddr // same port number, UDP
 	}
+	if o.brutal {
+		srv["quic_congestion"] = "brutal"
+		srv["quic_brutal_max_mbps"] = 200
+	}
 	if o.steal != "" {
 		srv["steal"] = map[string]any{"dest": o.steal, "server_names": []string{"localhost"}}
 		delete(srv, "self_signed")
@@ -238,6 +243,11 @@ func deploy(t *testing.T, o deployOpts) *deployment {
 	}
 	if o.transport == "ws" {
 		d.clientBase["ws_path"] = "/_prism/ws"
+	}
+	if o.brutal {
+		d.clientBase["quic_congestion"] = "brutal"
+		d.clientBase["quic_up_mbps"] = 300
+		d.clientBase["quic_down_mbps"] = 300
 	}
 	writeJSONFile(t, filepath.Join(dir, "client.json"), d.clientBase)
 	d.clientLog = start(t, "prism-client", clientBin, filepath.Join(dir, "client.json"))
@@ -411,9 +421,13 @@ func TestBinariesTransportMatrix(t *testing.T) {
 		{transport: "ws", handshake: "noise"},
 		{transport: "quic"},
 		{transport: "quic", handshake: "noise", cipher: "chacha20-poly1305"},
+		{transport: "quic", handshake: "noise", brutal: true},
 	}
 	for _, o := range cases {
 		name := fmt.Sprintf("transport=%s/handshake=%s/cipher=%s", orDefault(o.transport, "tls"), orDefault(o.handshake, "legacy"), orDefault(o.cipher, "aes"))
+		if o.brutal {
+			name += "/brutal"
+		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d := deploy(t, o)
@@ -426,6 +440,9 @@ func TestBinariesTransportMatrix(t *testing.T) {
 			}
 			wg.Wait()
 			udpThrough(t, d.socks, udp)
+			if o.brutal && !strings.Contains(d.serverLog.String(), "brutal congestion control at 200 Mbit/s") {
+				t.Errorf("server did not switch to brutal capped at 200 Mbit/s; log:\n%s", d.serverLog.String())
+			}
 		})
 	}
 }

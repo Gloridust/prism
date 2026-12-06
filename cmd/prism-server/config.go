@@ -110,6 +110,14 @@ type Config struct {
 	QUICListen string `json:"quic_listen"`
 	QUICPath   string `json:"quic_path"` // default "/_prism/h3"; must match the client
 
+	// QUICCongestion selects the server→client congestion control on QUIC
+	// carriers: "" / "cubic" (default, quic-go's loss-based Cubic) or "brutal"
+	// (fixed rate, for lossy links). With "brutal" the server sends at the
+	// rate the client asks for (its quic_down_mbps), capped at
+	// QUICBrutalMaxMbps; clients that ask for nothing keep Cubic.
+	QUICCongestion    string `json:"quic_congestion"`
+	QUICBrutalMaxMbps int    `json:"quic_brutal_max_mbps"`
+
 	// Cover: what an unauthenticated visitor (or active prober) sees.
 	// Exactly one is used, in this order: Backend, then StaticDir, then a
 	// built-in placeholder page.
@@ -181,6 +189,15 @@ func loadConfig(path string) (*Config, *ecdh.PrivateKey, []prism.Credential, err
 	case "", "legacy", "noise":
 	default:
 		return nil, nil, nil, fmt.Errorf("handshake: unknown value %q (want \"\", \"legacy\" or \"noise\")", c.Handshake)
+	}
+	switch c.QUICCongestion {
+	case "", "cubic":
+	case "brutal":
+		if c.QUICBrutalMaxMbps <= 0 {
+			return nil, nil, nil, fmt.Errorf("quic_congestion \"brutal\" needs quic_brutal_max_mbps > 0 (the per-connection send-rate cap)")
+		}
+	default:
+		return nil, nil, nil, fmt.Errorf("quic_congestion: unknown value %q (want \"\", \"cubic\" or \"brutal\")", c.QUICCongestion)
 	}
 	if c.Steal != nil && c.Steal.Dest != "" {
 		if _, _, err := net.SplitHostPort(c.Steal.Dest); err != nil {

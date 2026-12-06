@@ -62,6 +62,8 @@ prism-client -c client.json -check
 | `ws_path` | 开启 WebSocket 入口，如 `"/_prism/ws"`，用于经过 CDN |
 | `quic_listen` | 开启 HTTP/3 入口（UDP），如 `":443"` |
 | `quic_path` | HTTP/3 隧道路径，默认 `/_prism/h3` |
+| `quic_congestion` | 服务端→客户端方向的 QUIC 拥塞控制：`""` / `"cubic"`（默认）或 `"brutal"`（固定速率，适合高丢包线路）。开启后按客户端请求的速率（它的 `quic_down_mbps`）发送，没请求的客户端仍用 Cubic |
+| `quic_brutal_max_mbps` | `brutal` 时每条 QUIC 连接的发送速率上限（Mbit/s），必填。客户端请求的值超过它就按它算 |
 
 ### 流量与安全
 
@@ -103,6 +105,8 @@ prism-client -c client.json -check
 | `cipher` | `aes-256-gcm`（`-chacha` 构建为 `chacha20-poly1305`） | 载波加密算法 |
 | `transport` | `""` | `""` = TLS；`"ws"` = WebSocket；`"quic"` = HTTP/3 |
 | `ws_path` / `quic_path` | — / `/_prism/h3` | 与服务端一致 |
+| `quic_congestion` | `""` | `transport: "quic"` 时可设 `"brutal"`：按固定速率发送，丢包时多发补齐，在高丢包线路上不会像 Cubic 那样降到几百 kbit/s。服务端也要开 `brutal` |
+| `quic_up_mbps` / `quic_down_mbps` | — | `brutal` 时必填：本端上传速率，以及请服务端下发的速率（Mbit/s）。**按线路真实带宽填，不要偏大**，偏大会把线路塞满反而更慢。速率按每条载波连接计，建议同时把 `pool_size` 设为 `1` |
 | `steal` | `false` | 配合服务端 steal 模式。不能与 `ech`、`transport: "quic"` 同用 |
 | `ech` | `""` | Encrypted Client Hello：`"auto"` 通过 DoH 获取，或填 base64 配置 |
 | `ech_doh` | `https://1.1.1.1/dns-query` | 获取 ECH 配置用的 DoH 服务 |

@@ -78,6 +78,17 @@ steal 目标站的选择：启动日志会打印探测结果，例如
 
 QUIC（`quic_listen` + 客户端 `"transport": "quic"`）在丢包线路上延迟更稳。该入口是一个真实的 HTTP/3 站点，未认证的请求一律由回落站点应答；两端的 `quic_path`（默认 `/_prism/h3`）需一致。客户端的 QUIC 指纹来自 quic-go 而非 Chrome，对抗性强的线路仍优先用 TCP 入口。
 
+**高丢包线路用 Brutal 拥塞控制**：默认的 Cubic 把随机丢包当成拥塞，在丢包 30% 以上的跨境线路上会降到几百 kbit/s。两端都设 `"quic_congestion": "brutal"` 后改为按固定速率发送、丢多少补多少：
+
+```json
+// server.json
+"quic_congestion": "brutal", "quic_brutal_max_mbps": 100
+// client.json
+"transport": "quic", "quic_congestion": "brutal", "quic_up_mbps": 10, "quic_down_mbps": 30, "pool_size": 1
+```
+
+`quic_down_mbps` / `quic_up_mbps` 填线路实际能跑到的速率（可以先用其它协议测一下），**不要偏大**：Brutal 不会因为丢包而退让，速率设得超过瓶颈只会把线路塞满。速率按每条 QUIC 连接计，所以建议 `pool_size: 1`。服务端日志里有 `quic: brutal congestion control at N Mbit/s` 表示已生效。只有一端开启时，该方向仍用 Cubic。
+
 ## 4. 凭据生命周期（管理 API）
 
 以下命令在服务器本机执行，或经 `ssh -L 9090:127.0.0.1:9090` 转发后执行。

@@ -28,6 +28,11 @@
   "transport": "",
   "ws_path": "",
 
+  "_quic_congestion": "仅 transport:quic。\"brutal\"=固定速率拥塞控制，高丢包线路上远快于默认的 cubic；服务端也要开 brutal。quic_up_mbps / quic_down_mbps 按线路真实带宽填（Mbit/s），偏大会塞满线路反而更慢；速率按每条载波计，建议 pool_size 设为 1。",
+  "quic_congestion": "",
+  "quic_up_mbps": 0,
+  "quic_down_mbps": 0,
+
   "_head_padding": "流首填充（默认 true）：随机化每条流前 8 个帧的长度，隐藏隧道内 HTTPS 自身的 TLS 握手特征。",
   "head_padding": true,
 

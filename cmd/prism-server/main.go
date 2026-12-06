@@ -159,6 +159,9 @@ func main() {
 			log.Fatalf("quic_listen cannot be combined with steal")
 		}
 		s.h3Path = cfg.QUICPath
+		if cfg.QUICCongestion == "brutal" {
+			s.h3BrutalMax = cfg.QUICBrutalMaxMbps
+		}
 		if s.h3Path == "" {
 			s.h3Path = prism.DefaultH3Path
 		}
@@ -166,7 +169,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("quic listen %s: %v", cfg.QUICListen, err)
 		}
-		log.Printf("HTTP/3 (QUIC) listening on %s", ql.Addr())
+		if s.h3BrutalMax > 0 {
+			log.Printf("HTTP/3 (QUIC) listening on %s, brutal congestion control up to %d Mbit/s per connection", ql.Addr(), s.h3BrutalMax)
+		} else {
+			log.Printf("HTTP/3 (QUIC) listening on %s", ql.Addr())
+		}
 	}
 
 	// SIGHUP hot-reloads credentials; SIGINT/SIGTERM shut down cleanly.
@@ -276,6 +283,7 @@ type server struct {
 	stealDest    string              // steal mode: relay destination (e.g. "www.microsoft.com:443")
 	wsPath       string              // WebSocket upgrade path (e.g. "/_prism/ws"); empty = disabled
 	h3Path       string              // HTTP/3 carrier path
+	h3BrutalMax  int                 // >0: honour client Brutal requests up to this many Mbit/s
 	useNoise     bool                // use the Noise handshake
 	acct         *accounting         // per-credential traffic + quotas
 
@@ -465,6 +473,14 @@ func (s *server) serveH3(w http.ResponseWriter, r *http.Request) {
 		_ = conn.SetReadDeadline(time.Time{})
 		if err == nil {
 			remote, _ := net.ResolveUDPAddr("udp", r.RemoteAddr)
+			if want := conn.RequestedDownMbps(); want > 0 && s.h3BrutalMax > 0 {
+				rate := min(want, s.h3BrutalMax)
+				if err := conn.SetSendRate(rate); err != nil {
+					log.Printf("quic: brutal for %s: %v", r.RemoteAddr, err)
+				} else {
+					log.Printf("quic: brutal congestion control at %d Mbit/s for %s (client asked %d)", rate, r.RemoteAddr, want)
+				}
+			}
 			s.runSession(conn, keys, cred, "quic", remote)
 			return
 		}
