@@ -65,6 +65,10 @@
   "quic_listen": "",
   "quic_path": "",
 
+  "_quic_congestion": "HTTP/3 入口服务端→客户端方向的拥塞控制：\"\"/\"cubic\"(默认) 或 \"brutal\"（固定速率，丢多少补多少，适合高丢包跨境线路）。brutal 时按客户端请求的 quic_down_mbps 发送，上限 quic_brutal_max_mbps（每条连接，必填）。没有请求速率的客户端仍用 cubic。",
+  "quic_congestion": "",
+  "quic_brutal_max_mbps": 0,
+
   "_stats_file": "流量计数与当日配额用量的落盘文件。留空时与 credentials_file 同目录（stats.json）；两者都没配则只在内存中。",
   "stats_file": "",
 

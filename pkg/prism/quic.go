@@ -8,11 +8,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
-	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/http3"
+	"github.com/sagernet/quic-go"
+	"github.com/sagernet/quic-go/http3"
 )
 
 // QUIC carrier: the Prism byte stream rides inside one HTTP/3 request — the
@@ -28,6 +29,23 @@ const DefaultH3Path = "/_prism/h3"
 func quicConfig() *quic.Config {
 	return &quic.Config{MaxIdleTimeout: 60 * time.Second, KeepAlivePeriod: 15 * time.Second}
 }
+
+// DownlinkHeader carries the client's requested server→client Brutal rate in
+// Mbit/s. It reuses the name of Chrome's Network Information client hint, and
+// like every header it is only visible to the server (HTTP/3 is encrypted).
+// The server honours it only after the Prism handshake succeeds.
+const DownlinkHeader = "Downlink"
+
+// H3Options tunes the client side of a QUIC carrier.
+type H3Options struct {
+	// UpMbps > 0 replaces Cubic with Brutal at this rate for client→server.
+	UpMbps int
+	// DownMbps > 0 asks the server to send to us with Brutal at this rate
+	// (the server caps it, or ignores it if Brutal is disabled there).
+	DownMbps int
+}
+
+type quicConnKey struct{}
 
 // --- server ---
 
@@ -50,6 +68,9 @@ func ListenH3(addr string, tlsCfg *tls.Config, handler http.Handler) (*H3Listene
 		QUICConfig:  quicConfig(),
 		Handler:     handler,
 		IdleTimeout: 2 * time.Minute,
+		ConnContext: func(ctx context.Context, c *quic.Conn) context.Context {
+			return context.WithValue(ctx, quicConnKey{}, c)
+		},
 	}
 	go srv.Serve(pc)
 	return &H3Listener{srv: srv, conn: pc}, nil
@@ -101,6 +122,26 @@ func (c *H3ServerConn) Close() error {
 
 func (c *H3ServerConn) SetReadDeadline(t time.Time) error { return c.rc.SetReadDeadline(t) }
 
+// RequestedDownMbps is the Brutal rate the client asked for (0 = none).
+func (c *H3ServerConn) RequestedDownMbps() int {
+	v, err := strconv.Atoi(c.r.Header.Get(DownlinkHeader))
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+// SetSendRate switches the underlying QUIC connection's server→client
+// congestion control to Brutal at mbps. Call it only after authentication.
+func (c *H3ServerConn) SetSendRate(mbps int) error {
+	qc, ok := c.r.Context().Value(quicConnKey{}).(*quic.Conn)
+	if !ok || qc == nil {
+		return errors.New("prism: no QUIC connection in request context")
+	}
+	qc.SetCongestionControl(NewBrutal(mbps, qc.InitialPacketSize()))
+	return nil
+}
+
 // --- client ---
 
 // H3ClientConn is the client side of the carrier: one streaming HTTP/3 POST.
@@ -119,7 +160,7 @@ type H3ClientConn struct {
 
 // H3Dial opens a QUIC connection to addr and starts a streaming POST to path.
 // host is the :authority (normally the SNI).
-func H3Dial(addr, host, path string, tlsCfg *tls.Config, timeout time.Duration) (*H3ClientConn, error) {
+func H3Dial(addr, host, path string, tlsCfg *tls.Config, timeout time.Duration, opts H3Options) (*H3ClientConn, error) {
 	if path == "" {
 		path = DefaultH3Path
 	}
@@ -133,6 +174,9 @@ func H3Dial(addr, host, path string, tlsCfg *tls.Config, timeout time.Duration) 
 	if err != nil {
 		return nil, err
 	}
+	if opts.UpMbps > 0 {
+		qconn.SetCongestionControl(NewBrutal(opts.UpMbps, qconn.InitialPacketSize()))
+	}
 	cc := (&http3.Transport{}).NewClientConn(qconn)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -145,6 +189,9 @@ func H3Dial(addr, host, path string, tlsCfg *tls.Config, timeout time.Duration) 
 	}
 	req.ContentLength = -1
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if opts.DownMbps > 0 {
+		req.Header.Set(DownlinkHeader, strconv.Itoa(opts.DownMbps))
+	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 	c := &H3ClientConn{pw: pw, respCh: make(chan struct{}),

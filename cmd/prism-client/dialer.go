@@ -43,9 +43,10 @@ type Dialer struct {
 	wsPath      string // non-empty = WebSocket transport
 	maxLifetime time.Duration
 	iatMaxMs    int
-	useNoise    bool   // use audited Noise_IKpsk2 handshake
-	useQUIC     bool   // use QUIC/H3 transport
-	h3Path      string // HTTP/3 carrier path
+	useNoise    bool            // use audited Noise_IKpsk2 handshake
+	useQUIC     bool            // use QUIC/H3 transport
+	h3Opts      prism.H3Options // QUIC congestion control (Brutal) settings
+	h3Path      string          // HTTP/3 carrier path
 
 	pool []*carrier
 
@@ -135,6 +136,7 @@ func NewDialer(c *ClientConfig, cred *prism.Credential) (*Dialer, error) {
 		useNoise:    c.Handshake == "noise",
 		useQUIC:     c.Transport == "quic",
 		h3Path:      c.QUICPath,
+		h3Opts:      h3Options(c),
 		pool:        pool,
 	}
 	servers := append([]ServerEndpoint{{Server: c.Server, SNI: c.SNI, ServerPublicKey: c.ServerPublicKey}}, c.Backups...)
@@ -344,7 +346,7 @@ func (d *Dialer) dialQUICSession(ep *endpoint) (*prism.Session, error) {
 		NextProtos:                     []string{"h3"},
 		EncryptedClientHelloConfigList: ep.ech,
 	}
-	qc, err := prism.H3Dial(ep.server, ep.sni, d.h3Path, tlsCfg, 10*time.Second)
+	qc, err := prism.H3Dial(ep.server, ep.sni, d.h3Path, tlsCfg, 10*time.Second, d.h3Opts)
 	if err != nil {
 		return nil, err
 	}
@@ -501,3 +503,11 @@ func (c *streamConn) RemoteAddr() net.Addr               { return dummyAddr{} }
 func (c *streamConn) SetDeadline(t time.Time) error      { return nil }
 func (c *streamConn) SetReadDeadline(t time.Time) error  { return nil }
 func (c *streamConn) SetWriteDeadline(t time.Time) error { return nil }
+
+// h3Options maps the client config to QUIC carrier options.
+func h3Options(c *ClientConfig) prism.H3Options {
+	if c.QUICCongestion != "brutal" {
+		return prism.H3Options{}
+	}
+	return prism.H3Options{UpMbps: c.QUICUpMbps, DownMbps: c.QUICDownMbps}
+}

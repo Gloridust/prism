@@ -66,7 +66,7 @@ CI 在 Linux、macOS、Windows 三个平台上运行全部测试。
 | `golang.org/x/net` | 回落站点的 HTTP/2 |
 | `golang.zx2c4.com/wintun` | Windows 的 TUN 设备 |
 | `github.com/flynn/noise` | Noise_IKpsk1 握手 |
-| `github.com/quic-go/quic-go` | HTTP/3 载波 |
+| `github.com/sagernet/quic-go` | HTTP/3 载波。sing-box 维护的 quic-go 分支，比上游多了可替换的拥塞控制接口（`Conn.SetCongestionControl`），Brutal 依赖它。上游 `github.com/quic-go/quic-go` 只在测试里当作独立的 HTTP/3 客户端使用 |
 | `github.com/sagernet/gvisor` | TUN 模式的用户态 TCP/IP 栈 |
 
 全部为纯 Go，交叉编译不需要 CGO。离线构建前先执行 `go mod vendor`。

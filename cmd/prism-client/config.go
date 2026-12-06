@@ -43,6 +43,17 @@ type ClientConfig struct {
 	// the server's quic_path; default "/_prism/h3"). Only for transport="quic".
 	QUICPath string `json:"quic_path"`
 
+	// QUICCongestion: "" / "cubic" (default) or "brutal". Brutal sends at a
+	// fixed rate and makes up for loss by sending more, which keeps a lossy
+	// long-haul link usable where Cubic collapses. QUICUpMbps is our own
+	// client→server rate; QUICDownMbps is the server→client rate we ask the
+	// server for (it must also enable brutal, and caps the value). Set both
+	// at or below what the line really carries: too high floods it. The rate
+	// applies per carrier connection, so prefer pool_size 1 with brutal.
+	QUICCongestion string `json:"quic_congestion"`
+	QUICUpMbps     int    `json:"quic_up_mbps"`
+	QUICDownMbps   int    `json:"quic_down_mbps"`
+
 	// WSPath is the HTTP path the server exposes for WebSocket upgrade (must
 	// match the server's ws_path). Only used when transport="ws".
 	WSPath string `json:"ws_path"`
@@ -202,6 +213,18 @@ func (c *ClientConfig) validate() error {
 	case "", "legacy", "noise":
 	default:
 		return fmt.Errorf("handshake: unknown value %q (want \"\", \"legacy\" or \"noise\")", c.Handshake)
+	}
+	switch c.QUICCongestion {
+	case "", "cubic":
+	case "brutal":
+		if c.Transport != "quic" {
+			return fmt.Errorf("quic_congestion \"brutal\" needs transport \"quic\"")
+		}
+		if c.QUICUpMbps <= 0 || c.QUICDownMbps <= 0 {
+			return fmt.Errorf("quic_congestion \"brutal\" needs quic_up_mbps and quic_down_mbps > 0 (your line's real upload/download Mbit/s)")
+		}
+	default:
+		return fmt.Errorf("quic_congestion: unknown value %q (want \"\", \"cubic\" or \"brutal\")", c.QUICCongestion)
 	}
 	if c.Steal && c.Transport == "quic" {
 		return fmt.Errorf("steal cannot be combined with transport \"quic\"")

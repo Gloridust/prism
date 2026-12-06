@@ -19,7 +19,7 @@ jobs:
         run: go test -race -count=1 -timeout 300s ./...
       - name: Real /dev/net/tun + real Prism e2e (mipsle via QEMU)
         run: |
-          sudo apt-get install -y qemu-user
+          sudo apt-get update -q && sudo apt-get install -y qemu-user
           GOOS=linux GOARCH=mipsle GOMIPS=softfloat go test -c -o /tmp/prism-test-mipsle ./test/
           sudo unshare --net bash -c \
             'PRISM_ROOT_TEST=1 qemu-mipsel /tmp/prism-test-mipsle -test.v -test.run "TestLinuxTUNDevice|TestRealTUNWithRealPrism" -test.timeout 120s'
