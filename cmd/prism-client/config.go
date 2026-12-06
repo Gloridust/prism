@@ -68,6 +68,14 @@ type ClientConfig struct {
 	// timing patterns that could distinguish Prism from ordinary HTTPS. 0 disables.
 	IATMaxMs int `json:"iat_max_ms"`
 
+	// StreamWindowKB is the per-stream receive window in KiB: how much one
+	// tunnelled connection may have in flight towards this side. One stream
+	// tops out near window / RTT, so raise it for fast, long or lossy paths.
+	// 0 uses the default (4096); 512 reproduces the fixed window of earlier
+	// releases. Peers of any version interoperate: the window is granted as
+	// extra flow-control credit that older peers simply do not use.
+	StreamWindowKB int `json:"stream_window_kb"`
+
 	// Mode selects the deployment shape:
 	//   "router"  : SOCKS5 only, for OpenWrt + Nikki to route into.
 	//   "desktop" : SOCKS5 + HTTP proxy + auto system proxy + control panel.
@@ -211,6 +219,9 @@ func (c *ClientConfig) validate() error {
 	}
 	if c.IATMaxMs < 0 || c.IATMaxMs > 1000 {
 		return fmt.Errorf("iat_max_ms must be between 0 and 1000")
+	}
+	if c.StreamWindowKB != 0 && (c.StreamWindowKB < 512 || c.StreamWindowKB > 16384) {
+		return fmt.Errorf("stream_window_kb must be 0 (default) or between 512 and 16384")
 	}
 	if c.TUN != nil {
 		if _, _, err := net.ParseCIDR(c.TUN.Address); err != nil {

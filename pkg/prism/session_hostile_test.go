@@ -89,7 +89,7 @@ func TestHostileWindowOverrunTearsDown(t *testing.T) {
 
 	chunk := make([]byte, maxPayload)
 	sent := 0
-	for sent <= streamWindow+maxPayload {
+	for sent <= sess.recvWindow+maxPayload {
 		if err := p.frame(cmdData, 1, chunk); err != nil {
 			break // session already gone
 		}
@@ -102,12 +102,14 @@ func TestHostileWindowOverrunTearsDown(t *testing.T) {
 	st.rmu.Lock()
 	queued := st.queued
 	st.rmu.Unlock()
-	if queued > streamWindow {
-		t.Fatalf("buffered %d bytes, beyond the %d window", queued, streamWindow)
+	if queued > sess.recvWindow {
+		t.Fatalf("buffered %d bytes, beyond the %d window", queued, sess.recvWindow)
 	}
 }
 
-// A well-behaved sender that fills exactly one window is fine.
+// A well-behaved sender that fills exactly one window is fine — whether it is
+// an old peer that only ever uses the 512 KiB baseline or a current one that
+// took the extra grant.
 func TestExactWindowIsAccepted(t *testing.T) {
 	sess, p := hostilePair(t, false)
 	target, _ := EncodeAddr("example.com:443")
@@ -116,15 +118,16 @@ func TestExactWindowIsAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for sent := 0; sent < streamWindow; {
-		n := min(maxPayload, streamWindow-sent)
+	win := sess.recvWindow
+	for sent := 0; sent < win; {
+		n := min(maxPayload, win-sent)
 		if err := p.frame(cmdData, 1, make([]byte, n)); err != nil {
 			t.Fatal(err)
 		}
 		sent += n
 	}
-	got, err := io.ReadFull(st, make([]byte, streamWindow))
-	if err != nil || got != streamWindow {
+	got, err := io.ReadFull(st, make([]byte, win))
+	if err != nil || got != win {
 		t.Fatalf("read %d, %v", got, err)
 	}
 	select {
@@ -157,8 +160,8 @@ func TestHostileCreditIsClamped(t *testing.T) {
 		st.wmu.Lock()
 		win := st.sendWin
 		st.wmu.Unlock()
-		if win < 0 || win > streamWindow {
-			t.Fatalf("send window = %d, want within [0, %d]", win, streamWindow)
+		if win < 0 || win > MaxStreamWindow {
+			t.Fatalf("send window = %d, want within [0, %d]", win, MaxStreamWindow)
 		}
 		if time.Now().After(deadline) {
 			break
@@ -169,7 +172,7 @@ func TestHostileCreditIsClamped(t *testing.T) {
 	// The writer still stops at one window instead of running away.
 	done := make(chan int, 1)
 	go func() {
-		n, _ := st.Write(make([]byte, 2*streamWindow))
+		n, _ := st.Write(make([]byte, 2*MaxStreamWindow))
 		done <- n
 	}()
 	select {
@@ -298,6 +301,7 @@ func TestHeadPaddingHidesHandshakeSizes(t *testing.T) {
 	}()
 
 	const overhead = 2 + tagSize + hdrSize
+	const grantWire = overhead + 4
 	clientHello := bytes.Repeat([]byte{0x16}, 517)
 	var want []byte
 	seen := map[int]bool{}
@@ -306,7 +310,9 @@ func TestHeadPaddingHidesHandshakeSizes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		syn := <-rec.sizes
+		// The SYN leaves together with the stream's window grant (a fixed-size
+		// WND frame), so the target length shows up only in the SYN part.
+		syn := <-rec.sizes - grantWire
 		if (syn-overhead)%64 != 0 {
 			t.Fatalf("SYN frame is %d bytes on the wire; target length not hidden", syn)
 		}

@@ -72,6 +72,7 @@ prism-client -c client.json -check
 | `allow_private` | `false` | 是否允许经隧道访问私网、环回、云元数据地址（默认拒绝，防 SSRF） |
 | `max_conns` | `4096` | 并发入站连接上限；负数不限 |
 | `max_streams` | `1024` | 每条载波的并发流上限；负数不限 |
+| `stream_window_kb` | `4096` | 每条流的接收窗口（KiB，上传方向），512–16384。单流上传上限约为窗口 ÷ RTT；目标站收得比客户端发得慢时才会缓冲到这么多，最坏每条载波 `max_streams` × 窗口。512 等同旧版固定窗口。新旧版本两端可任意混用 |
 
 ### 管理 API
 
@@ -114,6 +115,7 @@ prism-client -c client.json -check
 | `head_padding` | `true` | 流首填充 |
 | `shaping` | `"none"` | `none` / `pad` / `web` / `video` / `download` |
 | `iat_max_ms` | `0` | 帧间时序抖动上限（毫秒），建议 20–50；0 关闭 |
+| `stream_window_kb` | `4096` | 每条流的接收窗口（KiB，下载方向），512–16384。单流下载上限约为窗口 ÷ RTT：4096 在 120 ms RTT 下约 280 Mbit/s；高带宽长距离线路可调大。512 等同旧版固定窗口。连旧版服务端照常可用，但要服务端也升级才有提速（服务端是下载方向的发送方） |
 | `max_lifetime_sec` | `0` | 载波最长存活时间，到期后平滑轮换；0 不限 |
 
 ### 运行模式

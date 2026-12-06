@@ -43,6 +43,7 @@ type Dialer struct {
 	wsPath      string // non-empty = WebSocket transport
 	maxLifetime time.Duration
 	iatMaxMs    int
+	window      int    // per-stream receive window in bytes; 0 = library default
 	useNoise    bool   // use audited Noise_IKpsk2 handshake
 	useQUIC     bool   // use QUIC/H3 transport
 	h3Path      string // HTTP/3 carrier path
@@ -132,6 +133,7 @@ func NewDialer(c *ClientConfig, cred *prism.Credential) (*Dialer, error) {
 		wsPath:      wsPath,
 		maxLifetime: maxLife,
 		iatMaxMs:    c.IATMaxMs,
+		window:      c.StreamWindowKB << 10,
 		useNoise:    c.Handshake == "noise",
 		useQUIC:     c.Transport == "quic",
 		h3Path:      c.QUICPath,
@@ -313,7 +315,7 @@ func (d *Dialer) dialEndpoint(ep *endpoint) (*prism.Session, error) {
 		return nil, err
 	}
 	tlsConn.SetDeadline(time.Time{})
-	opts := []prism.Option{prism.WithShaping(d.shaping), prism.WithHeadPadding(d.headPad)}
+	opts := []prism.Option{prism.WithShaping(d.shaping), prism.WithHeadPadding(d.headPad), prism.WithStreamWindow(d.window)}
 	if d.maxLifetime > 0 {
 		opts = append(opts, prism.WithMaxLifetime(d.maxLifetime))
 	}
@@ -362,7 +364,7 @@ func (d *Dialer) dialQUICSession(ep *endpoint) (*prism.Session, error) {
 		return nil, err
 	}
 	qc.SetDeadline(time.Time{})
-	opts := []prism.Option{prism.WithShaping(d.shaping), prism.WithHeadPadding(d.headPad)}
+	opts := []prism.Option{prism.WithShaping(d.shaping), prism.WithHeadPadding(d.headPad), prism.WithStreamWindow(d.window)}
 	if d.maxLifetime > 0 {
 		opts = append(opts, prism.WithMaxLifetime(d.maxLifetime))
 	}

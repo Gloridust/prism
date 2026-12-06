@@ -22,7 +22,7 @@ func echoServer(ss *Session) {
 	}
 }
 
-// A transfer far larger than streamWindow only completes if WND credits are
+// A transfer far larger than the stream window only completes if WND credits are
 // returned by the receiver as it consumes — i.e. it exercises flow control.
 func TestFlowControlLargeTransfer(t *testing.T) {
 	cli, srv, cliConn, srvConn, _, _ := runHandshake(t)
@@ -35,7 +35,7 @@ func TestFlowControlLargeTransfer(t *testing.T) {
 	defer ss.Close()
 	go echoServer(ss)
 
-	const size = 4 << 20 // 4MiB >> streamWindow (512KiB)
+	const size = 4 * DefaultStreamWindow
 	payload := make([]byte, size)
 	rand.Read(payload)
 

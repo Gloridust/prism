@@ -121,6 +121,7 @@ func main() {
 		shaping:      cfg.Shaping,
 		headPad:      headPadFrames(cfg.HeadPadding),
 		maxStreams:   maxStreams,
+		streamWindow: cfg.StreamWindowKB << 10,
 		cfgPath:      *cfgPath,
 		wsPath:       cfg.WSPath,
 		useNoise:     cfg.Handshake == "noise",
@@ -272,6 +273,7 @@ type server struct {
 	shaping      string              // egress length-shaping profile
 	headPad      int                 // per-stream head frames to length-randomise
 	maxStreams   int                 // per-carrier stream cap (0 = unlimited)
+	streamWindow int                 // per-stream receive window in bytes (0 = default)
 	cfgPath      string              // for SIGHUP reload
 	stealDest    string              // steal mode: relay destination (e.g. "www.microsoft.com:443")
 	wsPath       string              // WebSocket upgrade path (e.g. "/_prism/ws"); empty = disabled
@@ -389,7 +391,7 @@ func (s *server) handshake(rw io.ReadWriter) (*prism.Keys, *prism.Credential, []
 
 // runSession serves one authenticated carrier until it ends.
 func (s *server) runSession(tr io.ReadWriteCloser, keys *prism.Keys, cred *prism.Credential, via string, remote net.Addr) {
-	sess, err := prism.NewSession(tr, keys, false, prism.WithShaping(s.shaping), prism.WithMaxStreams(s.maxStreams), prism.WithHeadPadding(s.headPad))
+	sess, err := prism.NewSession(tr, keys, false, prism.WithShaping(s.shaping), prism.WithMaxStreams(s.maxStreams), prism.WithHeadPadding(s.headPad), prism.WithStreamWindow(s.streamWindow))
 	if err != nil {
 		tr.Close()
 		return

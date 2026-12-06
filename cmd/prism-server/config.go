@@ -74,6 +74,13 @@ type Config struct {
 	// built-in default (1024); a negative value means unlimited.
 	MaxStreams int `json:"max_streams"`
 
+	// StreamWindowKB is the per-stream receive window in KiB (the upload
+	// direction). 0 uses the default (4096); 512 reproduces the fixed window
+	// of earlier releases. Buffering grows towards it only while a target
+	// accepts data slower than the client sends, so the worst case per carrier
+	// is max_streams x this window.
+	StreamWindowKB int `json:"stream_window_kb"`
+
 	// Steal enables REALITY-style active probing resistance. When set, the
 	// server inspects raw ClientHellos: authenticated clients (HMAC tag in
 	// session_id derived from PSK) are handled as Prism carriers; everyone
@@ -181,6 +188,9 @@ func loadConfig(path string) (*Config, *ecdh.PrivateKey, []prism.Credential, err
 	case "", "legacy", "noise":
 	default:
 		return nil, nil, nil, fmt.Errorf("handshake: unknown value %q (want \"\", \"legacy\" or \"noise\")", c.Handshake)
+	}
+	if c.StreamWindowKB != 0 && (c.StreamWindowKB < 512 || c.StreamWindowKB > 16384) {
+		return nil, nil, nil, fmt.Errorf("stream_window_kb must be 0 (default) or between 512 and 16384")
 	}
 	if c.Steal != nil && c.Steal.Dest != "" {
 		if _, _, err := net.SplitHostPort(c.Steal.Dest); err != nil {

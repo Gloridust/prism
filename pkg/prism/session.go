@@ -42,15 +42,30 @@ var (
 	idleTimeout       = 60 * time.Second
 )
 
-// Per-stream credit-based flow control (see docs/PROTOCOL.md §6.2). Each stream
-// may have at most streamWindow unacknowledged bytes in flight; the receiver
+// Per-stream credit-based flow control (see docs/PROTOCOL.md §7.2). Every
+// stream starts with baseStreamWindow bytes of send credit; the receiver
 // returns credit with a WND frame once it has consumed wndThreshold bytes. This
 // bounds per-stream buffering AND — unlike a blocking receive queue — never
 // stalls the shared session read loop, so one slow stream can't head-of-line
 // block the others multiplexed over the same carrier.
+//
+// baseStreamWindow is a wire constant: a peer built before the window became
+// configurable assumes it in both directions, tearing the session down if it
+// receives more, and never lets its own send window grow past it. A receiver
+// that wants a larger window (WithStreamWindow) therefore grants the difference
+// as one extra WND credit when the stream opens. An old sender clamps that
+// credit away and keeps behaving as before — it only ever sees less credit than
+// it was granted, which is safe — while a current sender uses all of it.
 const (
-	streamWindow = 512 * 1024
-	wndThreshold = streamWindow / 2
+	baseStreamWindow = 512 * 1024
+	wndThreshold     = baseStreamWindow / 2
+	// DefaultStreamWindow is the receive window a Session advertises unless
+	// WithStreamWindow says otherwise: at 120 ms RTT the old 512 KiB capped one
+	// stream at ~35 Mbit/s even on a clean path, and at well under that with loss.
+	DefaultStreamWindow = 4 << 20
+	// MaxStreamWindow caps both what a Session grants and the send credit it
+	// accepts from a peer.
+	MaxStreamWindow = 16 << 20
 )
 
 // shapeBuckets are the plaintext frame sizes the "pad" shaping profile rounds
@@ -115,6 +130,7 @@ type Session struct {
 	draining   chan struct{} // closed when the session starts draining (max lifetime)
 	iatMaxMs   int           // inter-arrival time shaping: max random delay in ms (0 = off)
 	headFrames int           // per-stream head frames to length-randomise (0 = off)
+	recvWindow int           // per-stream receive window we grant (>= baseStreamWindow)
 
 	// Reusable buffers — eliminate per-frame heap allocations on the hot path.
 	// wplain/wout are protected by wmu; rct is readLoop-only.
@@ -194,6 +210,21 @@ func headPad(n int) int {
 	}
 }
 
+// WithStreamWindow sets the per-stream receive window in bytes: how much one
+// stream may have in flight towards this side. The bandwidth one stream can
+// reach is about window / RTT, so long, fast or lossy paths want more; memory
+// per stream (and so per carrier, times the stream cap) grows with it, but only
+// when the local reader falls behind. Values are clamped to
+// [512 KiB, MaxStreamWindow]; 0 keeps DefaultStreamWindow. 512 KiB reproduces
+// the fixed window of earlier versions exactly (no extra credit is sent).
+func WithStreamWindow(n int) Option {
+	return func(s *Session) {
+		if n > 0 {
+			s.recvWindow = min(max(n, baseStreamWindow), MaxStreamWindow)
+		}
+	}
+}
+
 // NewSession wraps a post-handshake carrier. initiator must be true on the
 // client and false on the server. The data phase uses the cipher the handshake
 // agreed on (keys.aead); a hand-built Keys with no cipher set defaults to
@@ -221,6 +252,7 @@ func NewSession(transport io.ReadWriteCloser, keys *Keys, initiator bool, opts .
 		done:        make(chan struct{}),
 		keepEvery:   keepaliveInterval,
 		idleTimeout: idleTimeout,
+		recvWindow:  DefaultStreamWindow,
 	}
 	if initiator {
 		s.nextID = 1
@@ -239,43 +271,76 @@ func NewSession(transport io.ReadWriteCloser, keys *Keys, initiator bool, opts .
 	return s, nil
 }
 
+// frame is one inner frame queued for writeFrames.
+type frame struct {
+	cmd  byte
+	id   uint32
+	data []byte
+	pad  int
+}
+
 func (s *Session) writeFrame(cmd byte, id uint32, data []byte, pad int) error {
 	// IAT shaping: delay small DATA frames by a random interval to blur timing.
 	if s.iatMaxMs > 0 && cmd == cmdData && len(data) < 1280 {
 		time.Sleep(time.Duration(rand.Intn(s.iatMaxMs)) * time.Millisecond)
 	}
+	return s.writeFrames(frame{cmd, id, data, pad})
+}
+
+// writeFrames seals the frames in order and hands them to the carrier in a
+// single Write, so frames that always travel together (SYN plus its window
+// grant) leave as one record rather than as a tell-tale small follow-up.
+func (s *Session) writeFrames(frames ...frame) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	if s.werr != nil {
 		return s.werr
 	}
-	if p := s.shapePad(hdrSize + len(data)); p > pad {
-		pad = p
+	out := s.wout[:0]
+	for _, f := range frames {
+		out = s.appendSealedLocked(out, f)
 	}
-	plainLen := hdrSize + len(data) + pad
-	s.wplain = growBuf(s.wplain, plainLen)
-	plain := s.wplain[:plainLen]
-	plain[0] = cmd
-	be.PutUint32(plain[1:5], id)
-	be.PutUint16(plain[5:7], uint16(len(data)))
-	copy(plain[7:], data)
-	// Zero the padding region; bytes are inside the AEAD so an observer cannot
-	// tell padding from payload.
-	clear(plain[hdrSize+len(data):])
-
-	ct := s.sendAEAD.Seal(s.sendCtr, plain, nil)
-	s.sendCtr++
-
-	wireLen := 2 + len(ct)
-	s.wout = growBuf(s.wout, wireLen)
-	out := s.wout[:wireLen]
-	be.PutUint16(out[:2], uint16(len(ct)))
-	copy(out[2:], ct)
+	s.wout = out
 	if _, err := s.transport.Write(out); err != nil {
 		s.werr = err
 		return err
 	}
 	return nil
+}
+
+// appendSealedLocked appends one length-prefixed sealed frame to out. s.wmu
+// must be held: it advances the send counter and reuses s.wplain.
+func (s *Session) appendSealedLocked(out []byte, f frame) []byte {
+	pad := f.pad
+	if p := s.shapePad(hdrSize + len(f.data)); p > pad {
+		pad = p
+	}
+	plainLen := hdrSize + len(f.data) + pad
+	s.wplain = growBuf(s.wplain, plainLen)
+	plain := s.wplain[:plainLen]
+	plain[0] = f.cmd
+	be.PutUint32(plain[1:5], f.id)
+	be.PutUint16(plain[5:7], uint16(len(f.data)))
+	copy(plain[7:], f.data)
+	// Zero the padding region; bytes are inside the AEAD so an observer cannot
+	// tell padding from payload.
+	clear(plain[hdrSize+len(f.data):])
+
+	ct := s.sendAEAD.Seal(s.sendCtr, plain, nil)
+	s.sendCtr++
+
+	out = be.AppendUint16(out, uint16(len(ct)))
+	return append(out, ct...)
+}
+
+// extraGrant returns the WND frame that raises a new stream's receive window
+// from the wire baseline to s.recvWindow, and whether one is needed at all.
+func (s *Session) extraGrant(id uint32) (frame, bool) {
+	extra := s.recvWindow - baseStreamWindow
+	if extra <= 0 {
+		return frame{}, false
+	}
+	return frame{cmd: cmdWnd, id: id, data: be.AppendUint32(nil, uint32(extra))}, true
 }
 
 // growBuf returns b resized to n, reusing its backing array when possible.
@@ -508,7 +573,11 @@ func (s *Session) OpenStream(target string) (*Stream, error) {
 		// Hide the target's length (a domain name's size) in the SYN.
 		synPad = 64 - len(enc)%64 + 64*rand.Intn(2)
 	}
-	if err := s.writeFrame(cmdSYN, id, enc, synPad); err != nil {
+	frames := []frame{{cmd: cmdSYN, id: id, data: enc, pad: synPad}}
+	if g, ok := s.extraGrant(id); ok {
+		frames = append(frames, g)
+	}
+	if err := s.writeFrames(frames...); err != nil {
 		s.removeStream(id)
 		return nil, err
 	}
@@ -541,19 +610,28 @@ func (s *Session) OpenUDP() (*Stream, error) {
 	s.streams[id] = st
 	s.mu.Unlock()
 
-	if err := s.writeFrame(cmdSYNUDP, id, nil, 0); err != nil {
+	frames := []frame{{cmd: cmdSYNUDP, id: id}}
+	if g, ok := s.extraGrant(id); ok {
+		frames = append(frames, g)
+	}
+	if err := s.writeFrames(frames...); err != nil {
 		s.removeStream(id)
 		return nil, err
 	}
 	return st, nil
 }
 
-// Accept (server) returns the next stream opened by the peer.
+// Accept (server) returns the next stream opened by the peer. It also sends the
+// stream's extra window grant: here rather than from the read loop, which must
+// never block on a carrier write.
 func (s *Session) Accept() (*Stream, error) {
 	select {
 	case st := <-s.accept:
 		if st == nil {
 			return nil, s.closeErr
+		}
+		if g, ok := s.extraGrant(st.id); ok {
+			_ = s.writeFrames(g) // best-effort; teardown covers errors
 		}
 		return st, nil
 	case <-s.done:
@@ -638,7 +716,7 @@ type Stream struct {
 }
 
 func (s *Session) newStream(id uint32, target string) *Stream {
-	st := &Stream{id: id, s: s, target: target, sendWin: streamWindow, headLeft: s.headFrames}
+	st := &Stream{id: id, s: s, target: target, sendWin: baseStreamWindow, headLeft: s.headFrames}
 	st.rcond = sync.NewCond(&st.rmu)
 	st.wcond = sync.NewCond(&st.wmu)
 	return st
@@ -658,14 +736,14 @@ func (st *Stream) IsUDP() bool { return st.udp }
 //
 // It returns false if the peer overran the receive window. Bytes the reader
 // has consumed but not yet credited back still count against the window, so a
-// conforming sender can never have more than streamWindow outstanding.
+// conforming sender can never have more than s.recvWindow outstanding.
 func (st *Stream) deliver(b []byte) bool {
 	st.rmu.Lock()
 	defer st.rmu.Unlock()
 	if st.readErr != nil {
 		return true
 	}
-	if st.queued+st.consumed+len(b) > streamWindow {
+	if st.queued+st.consumed+len(b) > st.s.recvWindow {
 		return false
 	}
 	st.queue = append(st.queue, b)
@@ -693,12 +771,12 @@ func (st *Stream) failWrite(err error) {
 }
 
 // addCredit grows the send window by a peer-supplied amount. The value is
-// untrusted: it is clamped so the window can never exceed streamWindow (or go
-// negative on 32-bit targets), whatever the peer sends.
+// untrusted: it is clamped so the window can never exceed MaxStreamWindow (or
+// go negative on 32-bit targets), whatever the peer sends.
 func (st *Stream) addCredit(n uint32) {
 	st.wmu.Lock()
-	if room := streamWindow - st.sendWin; uint64(n) > uint64(room) {
-		st.sendWin = streamWindow
+	if room := MaxStreamWindow - st.sendWin; uint64(n) > uint64(room) {
+		st.sendWin = MaxStreamWindow
 	} else {
 		st.sendWin += int(n)
 	}
